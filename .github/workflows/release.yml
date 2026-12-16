@@ -1,8 +1,12 @@
+name: release
+
 on:
   release:
     types: [published]
 
-name: release
+permissions:
+  contents: read
+
 jobs:
   release:
     name: release
@@ -12,51 +16,43 @@ jobs:
       REGISTRY: ghcr.io
       # github.repository as <account>/<repo>
       IMAGE_NAME: ${{ github.repository }}
+      VERSION: ${{ github.event.release.tag_name }}
     permissions:
       contents: write
       packages: write
     steps:
-
-      - name: Get release
-        id: get_release
-        uses: bruceadams/get-release@74c3d60f5a28f358ccf241a00c9021ea16f0569f # v1.3.2
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-
       - name: Checkout repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: ^1.15
+          go-version-file: go.mod
+
+      - name: Test
+        run: go test -race ./...
 
       - name: Build binaries
-        run: go build -o rittal-exporter -ldflags "-s -w"
+        run: |
+          for arch in amd64 arm64; do
+            GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o "dist/rittal-exporter-linux-$arch" .
+          done
+          # Asset name of earlier releases, kept for existing download links.
+          cp dist/rittal-exporter-linux-amd64 dist/rittal-exporter
+          (cd dist && sha256sum * > checksums.txt)
         env:
           CGO_ENABLED: 0
+          GOOS: linux
 
-      - name: Get release from tag
-        run: echo ::set-output name=RELEASE_VERSION::$(echo ${GITHUB_REF:11})
-        id: versioner
-
-      - name: Upload rittal-exporter
-        uses: actions/upload-release-asset@e8f9f06c4b078e705bd2ea027f0926603fc9b4d5 # v1
+      - name: Upload binaries
+        run: gh release upload "$VERSION" dist/* --clobber
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          upload_url: ${{ steps.get_release.outputs.upload_url }}
-          asset_path: ./rittal-exporter
-          asset_name: rittal-exporter
-          asset_content_type: application/octet-stream
+          GH_TOKEN: ${{ github.token }}
 
       - name: Set up Docker Buildx
         id: buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Log into registry ${{ env.REGISTRY }}
-        if: github.event_name != 'pull_request'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ${{ env.REGISTRY }}
@@ -68,15 +64,15 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
-            type=schedule
-            type=ref,event=branch
             type=ref,event=tag
-            type=ref,event=pr
 
       - name: Build and push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
-          push: ${{ github.event_name != 'pull_request' && github.actor != 'dependabot[bot]'}}
+          platforms: linux/amd64,linux/arm64
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ env.VERSION }}
