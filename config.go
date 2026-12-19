@@ -6,7 +6,7 @@ import (
 	"io/fs"
 	"os"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // defaultConfigPaths are tried in order when no config file is given.
